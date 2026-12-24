@@ -78,7 +78,7 @@ jobs:
             --enable-shared \
             --disable-static \
             --enable-rpath \
-            --extra-ldflags="-Wl,-rpath,\\$ORIGIN/../lib" \
+            --extra-ldflags="-Wl,-rpath,\$ORIGIN/../lib" \
             --disable-debug \
             --disable-doc \
             --disable-ffplay \
