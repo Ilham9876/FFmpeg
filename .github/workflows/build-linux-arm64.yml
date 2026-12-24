@@ -151,11 +151,18 @@ jobs:
           "$PREFIX/bin/ffmpeg" -hide_banner -encoders | grep -E 'libx264|libx265|libvpx|libopus|libmp3lame|libvorbis' > "$PREFIX/VERIFIED-ENCODERS.txt"
           (cd "$PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 
+      - name: Archive FFmpeg package (preserve executable permissions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/dist"
+          tar -czf "ffmpeg-${FFMPEG_VERSION}-linux-arm64.tar.gz" "ffmpeg-${FFMPEG_VERSION}-linux-arm64"
+
       - name: Upload FFmpeg ARM64 build
         uses: actions/upload-artifact@v4
         with:
           name: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64
-          path: dist/ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64/
+          path: dist/ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -169,7 +176,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ffmpeg-${{ inputs.ffmpeg_version || '9.1' }}-linux-arm64
-          path: ffmpeg-package
+          path: downloaded-artifact
+
+      - name: Extract package preserving executable permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xzf "downloaded-artifact/ffmpeg-${{ inputs.ffmpeg_version || '9.1' }}-linux-arm64.tar.gz" -C "$GITHUB_WORKSPACE"
+          mv "ffmpeg-${{ inputs.ffmpeg_version || '9.1' }}-linux-arm64" ffmpeg-package
 
       - name: Verify runtime, codecs, encode and decode
         shell: bash
