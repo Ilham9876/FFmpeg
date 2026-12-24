@@ -1,0 +1,135 @@
+name: Build FFmpeg Linux ARM64
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: 'Versi rilis FFmpeg (contoh: 9.1)'
+        required: true
+        default: '9.1'
+        type: string
+  push:
+    paths:
+      - '.github/workflows/build-linux-arm64.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffmpeg-linux-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build FFmpeg ${{ inputs.ffmpeg_version || '9.1' }} (ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      FFMPEG_VERSION: ${{ inputs.ffmpeg_version || '9.1' }}
+
+    steps:
+      - name: Checkout build workflow
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Validate version
+        shell: bash
+        run: |
+          if [[ ! "$FFMPEG_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid FFmpeg version: $FFMPEG_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl nasm yasm pkg-config xz-utils \
+            libx264-dev libx265-dev libvpx-dev libopus-dev libmp3lame-dev \
+            libvorbis-dev libass-dev libfreetype-dev libfontconfig1-dev \
+            libfribidi-dev libdav1d-dev libaom-dev
+
+      - name: Download FFmpeg source
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+            --output "$RUNNER_TEMP/ffmpeg-source.tar.xz"
+          mkdir -p "$RUNNER_TEMP/ffmpeg-source"
+          tar -xJf "$RUNNER_TEMP/ffmpeg-source.tar.xz" \
+            --strip-components=1 -C "$RUNNER_TEMP/ffmpeg-source"
+          sha256sum "$RUNNER_TEMP/ffmpeg-source.tar.xz" > "$RUNNER_TEMP/source-SHA256SUMS"
+
+      - name: Configure and compile
+        working-directory: ${{ runner.temp }}/ffmpeg-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
+          mkdir -p "$PREFIX"
+          ./configure \
+            --prefix="$PREFIX" \
+            --bindir="$PREFIX/bin" \
+            --libdir="$PREFIX/lib" \
+            --shlibdir="$PREFIX/lib" \
+            --enable-gpl \
+            --enable-shared \
+            --disable-static \
+            --enable-rpath \
+            --extra-ldflags="-Wl,-rpath,\\$ORIGIN/../lib" \
+            --disable-debug \
+            --disable-doc \
+            --disable-ffplay \
+            --enable-libx264 \
+            --enable-libx265 \
+            --enable-libvpx \
+            --enable-libopus \
+            --enable-libmp3lame \
+            --enable-libvorbis \
+            --enable-libass \
+            --enable-libfreetype \
+            --enable-libfontconfig \
+            --enable-libfribidi \
+            --enable-libdav1d \
+            --enable-libaom
+          make -j"$(nproc)"
+          make install
+
+      - name: Verify binaries and record build details
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
+          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
+          "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
+          "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
+          ldd "$PREFIX/bin/ffmpeg" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
+          if grep -q "not found" "$PREFIX/RUNTIME-DEPENDENCIES.txt"; then
+            cat "$PREFIX/RUNTIME-DEPENDENCIES.txt"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/source-SHA256SUMS" "$PREFIX/"
+          {
+            echo "FFmpeg version: $FFMPEG_VERSION"
+            echo "Target: Linux ARM64 (aarch64)"
+            echo "Runner: ubuntu-24.04-arm"
+            echo "Build date (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "Source: https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
+            echo "Compiler: $(cc --version | head -n 1)"
+            echo "Architecture: $(uname -m)"
+          } > "$PREFIX/BUILD-INFO.txt"
+          (cd "$PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          "$PREFIX/bin/ffmpeg" -hide_banner -encoders | grep -E 'libx264|libx265|libvpx|libopus|libmp3lame|libvorbis' > "$PREFIX/VERIFIED-ENCODERS.txt"
+          test -s "$PREFIX/bin/ffmpeg"
+          test -s "$PREFIX/bin/ffprobe"
+
+      - name: Upload FFmpeg ARM64 build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64
+          path: dist/ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64/
+          if-no-files-found: error
+          retention-days: 30
