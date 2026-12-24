@@ -100,6 +100,8 @@ jobs:
         run: |
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
+          # Make FFmpeg's freshly installed shared libraries visible to ldd.
+          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
           # Keep the platform C/C++ runtime supplied by Ubuntu; bundle codec and other app libraries.
           while read -r soname arrow target _; do
