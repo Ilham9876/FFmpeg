@@ -1,4 +1,4 @@
-name: Build FFmpeg Linux ARM64
+name: Build and Test FFmpeg Linux ARM64
 
 on:
   workflow_dispatch:
@@ -95,35 +95,37 @@ jobs:
           make -j"$(nproc)"
           make install
 
-      - name: Verify binaries and record build details
+      - name: Package runtime libraries and create launchers
         shell: bash
         run: |
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
+
+          # Keep the platform C/C++ runtime supplied by Ubuntu; bundle codec and other app libraries.
+          while read -r soname arrow target _; do
+            [[ "$arrow" == "=>" && "$target" == /* ]] || continue
+            case "$soname" in
+              libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|ld-linux-aarch64.so.*|libgcc_s.so.*|libstdc++.so.*)
+                continue
+                ;;
+            esac
+            cp -L "$target" "$PREFIX/lib/$soname"
+          done < <(ldd "$PREFIX/bin/ffmpeg")
+
           mv "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffmpeg.bin"
           mv "$PREFIX/bin/ffprobe" "$PREFIX/bin/ffprobe.bin"
-          cat > "$PREFIX/bin/ffmpeg" <<'WRAPPER'
+
+          for tool in ffmpeg ffprobe; do
+            cat > "$PREFIX/bin/$tool" <<'WRAPPER'
           #!/bin/sh
           SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
           export LD_LIBRARY_PATH="$SCRIPT_DIR/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          exec "$SCRIPT_DIR/ffmpeg.bin" "$@"
+          exec "$SCRIPT_DIR/TOOL.bin" "$@"
           WRAPPER
-          cat > "$PREFIX/bin/ffprobe" <<'WRAPPER'
-          #!/bin/sh
-          SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-          export LD_LIBRARY_PATH="$SCRIPT_DIR/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          exec "$SCRIPT_DIR/ffprobe.bin" "$@"
-          WRAPPER
-          chmod +x "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffprobe"
-          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
-          "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
-          "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
-          ldd "$PREFIX/bin/ffmpeg.bin" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
-          if grep -q "not found" "$PREFIX/RUNTIME-DEPENDENCIES.txt"; then
-            cat "$PREFIX/RUNTIME-DEPENDENCIES.txt"
-            exit 1
-          fi
+            sed -i "s/TOOL/$tool/g" "$PREFIX/bin/$tool"
+            chmod +x "$PREFIX/bin/$tool"
+          done
+
           cp "$RUNNER_TEMP/source-SHA256SUMS" "$PREFIX/"
           {
             echo "FFmpeg version: $FFMPEG_VERSION"
@@ -134,11 +136,17 @@ jobs:
             echo "Compiler: $(cc --version | head -n 1)"
             echo "Architecture: $(uname -m)"
           } > "$PREFIX/BUILD-INFO.txt"
-          (cd "$PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+          "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
+          "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
+          "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
+          ldd "$PREFIX/bin/ffmpeg.bin" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
+          if grep -q "not found" "$PREFIX/RUNTIME-DEPENDENCIES.txt"; then
+            cat "$PREFIX/RUNTIME-DEPENDENCIES.txt"
+            exit 1
+          fi
           "$PREFIX/bin/ffmpeg" -hide_banner -encoders | grep -E 'libx264|libx265|libvpx|libopus|libmp3lame|libvorbis' > "$PREFIX/VERIFIED-ENCODERS.txt"
-          test -s "$PREFIX/bin/ffmpeg.bin"
-          test -s "$PREFIX/bin/ffprobe.bin"
-          "$PREFIX/bin/ffprobe" -version >/dev/null
+          (cd "$PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 
       - name: Upload FFmpeg ARM64 build
         uses: actions/upload-artifact@v4
@@ -147,3 +155,82 @@ jobs:
           path: dist/ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64/
           if-no-files-found: error
           retention-days: 30
+
+  test:
+    name: Test packaged FFmpeg on clean ARM64 runner
+    needs: build
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-${{ inputs.ffmpeg_version || '9.1' }}-linux-arm64
+          path: ffmpeg-package
+
+      - name: Verify runtime, codecs, encode and decode
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/ffmpeg-package"
+          FFMPEG="$PREFIX/bin/ffmpeg"
+          FFPROBE="$PREFIX/bin/ffprobe"
+
+          "$FFMPEG" -version
+          "$FFPROBE" -version
+          "$FFMPEG" -hide_banner -encoders > "$RUNNER_TEMP/encoders.txt"
+          for codec in libx264 libx265 libvpx-vp9 libaom-av1 libopus libmp3lame libvorbis; do
+            grep -q "$codec" "$RUNNER_TEMP/encoders.txt" || {
+              echo "Missing encoder: $codec" >&2
+              exit 1
+            }
+          done
+
+          mkdir -p "$RUNNER_TEMP/ffmpeg-tests"
+          cd "$RUNNER_TEMP/ffmpeg-tests"
+
+          for spec in "libx264:h264" "libx265:hevc" "libvpx-vp9:vp9" "libaom-av1:av1"; do
+            codec="${spec%%:*}"
+            ext="${spec##*:}"
+            echo "Testing video encoder/decoder: $codec"
+            "$FFMPEG" -v error -f lavfi -i "testsrc2=size=160x90:rate=10" -t 1 \
+              -an -c:v "$codec" -pix_fmt yuv420p "test-$ext.mkv"
+            "$FFMPEG" -v error -i "test-$ext.mkv" -f null -
+          done
+
+          for spec in "libopus:opus" "libmp3lame:mp3" "libvorbis:ogg"; do
+            codec="${spec%%:*}"
+            ext="${spec##*:}"
+            echo "Testing audio encoder/decoder: $codec"
+            "$FFMPEG" -v error -f lavfi -i "sine=frequency=1000:duration=1" \
+              -c:a "$codec" "test-audio.$ext"
+            "$FFMPEG" -v error -i "test-audio.$ext" -f null -
+          done
+
+          cat > test.ass <<'ASS'
+          [Script Info]
+          ScriptType: v4.00+
+          PlayResX: 160
+          PlayResY: 90
+          [V4+ Styles]
+          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+          Style: Default,Arial,16,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+          [Events]
+          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+          Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Subtitle test
+          ASS
+          "$FFMPEG" -v error -f lavfi -i "color=c=black:s=160x90:d=1" \
+            -vf "ass=test.ass" -f null -
+
+          "$FFPROBE" -v error -show_entries format=duration -of csv=p=0 test-h264.mkv
+          echo "All ARM64 runtime and codec tests passed."
+
+      - name: Upload test summary
+        if: always()
+        run: |
+          {
+            echo "## FFmpeg ARM64 clean-runner test"
+            echo "- Runner: ubuntu-26.04-arm"
+            echo "- Artifact: ffmpeg-${{ inputs.ffmpeg_version || '9.1' }}-linux-arm64"
+            echo "- Job result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
