@@ -1,0 +1,151 @@
+name: Test FFmpeg ARM64 Artifact
+
+on:
+  workflow_run:
+    workflows:
+      - Build and Test FFmpeg Linux ARM64
+    types:
+      - completed
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "GitHub Actions run ID that produced the FFmpeg artifact"
+        required: true
+        type: string
+      ffmpeg_version:
+        description: "FFmpeg version in the artifact"
+        required: true
+        default: "9.1"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  test:
+    name: Test FFmpeg ${{ github.event.inputs.ffmpeg_version || '9.1' }} on clean ARM64
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 25
+    env:
+      RUN_ID: ${{ github.event.workflow_run.id || github.event.inputs.run_id }}
+      FFMPEG_VERSION: ${{ github.event.inputs.ffmpeg_version || '9.1' }}
+
+    steps:
+      - name: Download FFmpeg artifact from build run
+        uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64
+          path: ffmpeg-package
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ env.RUN_ID }}
+
+      - name: Install test fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+
+      - name: Verify package integrity and ARM64 runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/ffmpeg-package"
+          cd "$PREFIX"
+
+          test -x bin/ffmpeg
+          test -x bin/ffprobe
+          sha256sum --check SHA256SUMS
+
+          file bin/ffmpeg.bin bin/ffprobe.bin
+          readelf -h bin/ffmpeg.bin | grep -E 'Class:|Machine:'
+          readelf -h bin/ffprobe.bin | grep -E 'Class:|Machine:'
+          readelf -h bin/ffmpeg.bin | grep -q 'AArch64'
+          readelf -h bin/ffprobe.bin | grep -q 'AArch64'
+
+          ./bin/ffmpeg -hide_banner -version
+          ./bin/ffprobe -hide_banner -version
+          ./bin/ffmpeg -buildconf > "$RUNNER_TEMP/build-config.txt"
+
+          LD_LIBRARY_PATH="$PREFIX/lib" ldd bin/ffmpeg.bin | tee "$RUNNER_TEMP/ffmpeg-ldd.txt"
+          LD_LIBRARY_PATH="$PREFIX/lib" ldd bin/ffprobe.bin | tee "$RUNNER_TEMP/ffprobe-ldd.txt"
+          if grep -q 'not found' "$RUNNER_TEMP/ffmpeg-ldd.txt" "$RUNNER_TEMP/ffprobe-ldd.txt"; then
+            echo "Unresolved shared library detected." >&2
+            exit 1
+          fi
+
+      - name: Test required encoders and real encode/decode
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/ffmpeg-package"
+          FFMPEG="$PREFIX/bin/ffmpeg"
+          FFPROBE="$PREFIX/bin/ffprobe"
+          "$FFMPEG" -hide_banner -encoders > "$RUNNER_TEMP/encoders.txt"
+
+          for codec in libx264 libx265 libvpx-vp9 libaom-av1 libopus libmp3lame libvorbis; do
+            grep -q "$codec" "$RUNNER_TEMP/encoders.txt" || {
+              echo "Required encoder missing: $codec" >&2
+              exit 1
+            }
+          done
+
+          mkdir -p "$RUNNER_TEMP/codec-tests"
+          cd "$RUNNER_TEMP/codec-tests"
+
+          for spec in "libx264:h264" "libx265:hevc" "libvpx-vp9:vp9" "libaom-av1:av1"; do
+            codec="${spec%%:*}"
+            ext="${spec##*:}"
+            "$FFMPEG" -v error -f lavfi -i "testsrc2=size=160x90:rate=10" -t 1 \
+              -an -c:v "$codec" -pix_fmt yuv420p "video-$ext.mkv"
+            "$FFMPEG" -v error -i "video-$ext.mkv" -f null -
+            "$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1 "video-$ext.mkv"
+          done
+
+          for spec in "libopus:opus" "libmp3lame:mp3" "libvorbis:ogg"; do
+            codec="${spec%%:*}"
+            ext="${spec##*:}"
+            "$FFMPEG" -v error -f lavfi -i "sine=frequency=1000:duration=1" \
+              -c:a "$codec" "audio.$ext"
+            "$FFMPEG" -v error -i "audio.$ext" -f null -
+          done
+
+      - name: Test ASS subtitles and final report
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREFIX="$GITHUB_WORKSPACE/ffmpeg-package"
+          FFMPEG="$PREFIX/bin/ffmpeg"
+          cd "$RUNNER_TEMP/codec-tests"
+
+          cat > test.ass <<'ASS'
+          [Script Info]
+          ScriptType: v4.00+
+          PlayResX: 160
+          PlayResY: 90
+          [V4+ Styles]
+          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+          Style: Default,DejaVu Sans,16,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1
+          [Events]
+          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+          Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Subtitle test
+          ASS
+
+          "$FFMPEG" -v error -f lavfi -i "color=c=black:s=160x90:d=1" \
+            -vf "ass=test.ass" -f null -
+
+          {
+            echo "## FFmpeg ARM64 artifact verification"
+            echo "- Build workflow run: $RUN_ID"
+            echo "- Version: $FFMPEG_VERSION"
+            echo "- Runner: ubuntu-26.04-arm (clean runner)"
+            echo "- Architecture: $(uname -m)"
+            echo "- Package checksums: passed"
+            echo "- Runtime dependencies: passed"
+            echo "- Video/audio codec encode and decode: passed"
+            echo "- ASS subtitle filter: passed"
+          } >> "$GITHUB_STEP_SUMMARY"
