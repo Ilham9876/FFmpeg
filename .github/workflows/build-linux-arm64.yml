@@ -22,7 +22,7 @@ concurrency:
 jobs:
   build:
     name: Build FFmpeg ${{ inputs.ffmpeg_version || '9.1' }} (ARM64)
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
     env:
       FFMPEG_VERSION: ${{ inputs.ffmpeg_version || '9.1' }}
@@ -69,6 +69,7 @@ jobs:
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
           mkdir -p "$PREFIX"
+          ORIGIN_LITERAL='$ORIGIN'
           ./configure \
             --prefix="$PREFIX" \
             --bindir="$PREFIX/bin" \
@@ -78,7 +79,7 @@ jobs:
             --enable-shared \
             --disable-static \
             --enable-rpath \
-            --extra-ldflags="-Wl,-rpath,\$ORIGIN/../lib" \
+            --extra-ldflags="-Wl,-rpath,${ORIGIN_LITERAL}/../lib" \
             --disable-debug \
             --disable-doc \
             --disable-ffplay \
@@ -115,7 +116,7 @@ jobs:
           {
             echo "FFmpeg version: $FFMPEG_VERSION"
             echo "Target: Linux ARM64 (aarch64)"
-            echo "Runner: ubuntu-24.04-arm"
+            echo "Runner: ubuntu-26.04-arm"
             echo "Build date (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
             echo "Source: https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
             echo "Compiler: $(cc --version | head -n 1)"
