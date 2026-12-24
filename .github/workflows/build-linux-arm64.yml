@@ -69,7 +69,6 @@ jobs:
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
           mkdir -p "$PREFIX"
-          ORIGIN_LITERAL='$ORIGIN'
           ./configure \
             --prefix="$PREFIX" \
             --bindir="$PREFIX/bin" \
@@ -78,8 +77,6 @@ jobs:
             --enable-gpl \
             --enable-shared \
             --disable-static \
-            --enable-rpath \
-            --extra-ldflags="-Wl,-rpath,${ORIGIN_LITERAL}/../lib" \
             --disable-debug \
             --disable-doc \
             --disable-ffplay \
@@ -103,11 +100,25 @@ jobs:
         run: |
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
-          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mv "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffmpeg.bin"
+          mv "$PREFIX/bin/ffprobe" "$PREFIX/bin/ffprobe.bin"
+          cat > "$PREFIX/bin/ffmpeg" <<'WRAPPER'
+          #!/bin/sh
+          SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$SCRIPT_DIR/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec "$SCRIPT_DIR/ffmpeg.bin" "$@"
+          WRAPPER
+          cat > "$PREFIX/bin/ffprobe" <<'WRAPPER'
+          #!/bin/sh
+          SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$SCRIPT_DIR/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec "$SCRIPT_DIR/ffprobe.bin" "$@"
+          WRAPPER
+          chmod +x "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffprobe"
           "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
           "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
           "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
-          ldd "$PREFIX/bin/ffmpeg" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
+          ldd "$PREFIX/bin/ffmpeg.bin" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
           if grep -q "not found" "$PREFIX/RUNTIME-DEPENDENCIES.txt"; then
             cat "$PREFIX/RUNTIME-DEPENDENCIES.txt"
             exit 1
@@ -124,8 +135,9 @@ jobs:
           } > "$PREFIX/BUILD-INFO.txt"
           (cd "$PREFIX" && find bin lib -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
           "$PREFIX/bin/ffmpeg" -hide_banner -encoders | grep -E 'libx264|libx265|libvpx|libopus|libmp3lame|libvorbis' > "$PREFIX/VERIFIED-ENCODERS.txt"
-          test -s "$PREFIX/bin/ffmpeg"
-          test -s "$PREFIX/bin/ffprobe"
+          test -s "$PREFIX/bin/ffmpeg.bin"
+          test -s "$PREFIX/bin/ffprobe.bin"
+          "$PREFIX/bin/ffprobe" -version >/dev/null
 
       - name: Upload FFmpeg ARM64 build
         uses: actions/upload-artifact@v4
