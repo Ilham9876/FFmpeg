@@ -39,10 +39,17 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ffmpeg-${{ env.FFMPEG_VERSION }}-linux-arm64
-          path: ffmpeg-package
+          path: downloaded-artifact
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           run-id: ${{ env.RUN_ID }}
+
+      - name: Extract package preserving executable permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xzf "downloaded-artifact/ffmpeg-${FFMPEG_VERSION}-linux-arm64.tar.gz" -C "$GITHUB_WORKSPACE"
+          mv "ffmpeg-${FFMPEG_VERSION}-linux-arm64" ffmpeg-package
 
       - name: Install test fonts
         run: |
