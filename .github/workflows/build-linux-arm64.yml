@@ -75,10 +75,10 @@ jobs:
             --libdir="$PREFIX/lib" \
             --shlibdir="$PREFIX/lib" \
             --enable-gpl \
-            --enable-shared \
-            --disable-static \
-            --enable-rpath \
-            --extra-ldflags="-Wl,-rpath,\$ORIGIN/../lib" \
+            --enable-static \
+            --disable-shared \
+            --pkg-config-flags="--static" \
+            --extra-ldflags="-static" \
             --disable-debug \
             --disable-doc \
             --disable-ffplay \
@@ -102,12 +102,12 @@ jobs:
         run: |
           set -euo pipefail
           PREFIX="$GITHUB_WORKSPACE/dist/ffmpeg-${FFMPEG_VERSION}-linux-arm64"
-          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
           "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
           "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
-          ldd "$PREFIX/bin/ffmpeg" > "$PREFIX/RUNTIME-DEPENDENCIES.txt"
-          if grep -q "not found" "$PREFIX/RUNTIME-DEPENDENCIES.txt"; then
+          (ldd "$PREFIX/bin/ffmpeg" > "$PREFIX/RUNTIME-DEPENDENCIES.txt" 2>&1 || true)
+          if readelf -d "$PREFIX/bin/ffmpeg" 2>/dev/null | grep -q "(NEEDED)"; then
+            echo "FFmpeg binary is not fully static" >&2
             cat "$PREFIX/RUNTIME-DEPENDENCIES.txt"
             exit 1
           fi
