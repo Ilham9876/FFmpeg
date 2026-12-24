@@ -115,6 +115,7 @@ jobs:
           exec "$SCRIPT_DIR/ffprobe.bin" "$@"
           WRAPPER
           chmod +x "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffprobe"
+          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           "$PREFIX/bin/ffmpeg" -version | tee "$PREFIX/FFMPEG-VERSION.txt"
           "$PREFIX/bin/ffprobe" -version | head -n 3 > "$PREFIX/FFPROBE-VERSION.txt"
           "$PREFIX/bin/ffmpeg" -buildconf > "$PREFIX/BUILD-CONFIG.txt"
